@@ -21,6 +21,8 @@ public sealed class MakeOpenApiHttpClient : IMakeOpenApiHttpClient
     private readonly string _baseUrl;
     private readonly string _authHeaderName;
     private readonly string _authHeaderValueTemplate;
+    private readonly string _instanceId = Guid.NewGuid().ToString("N");
+    private volatile ClientLookup? _lastLookup;
     private readonly ConcurrentDictionary<string, byte> _clientIds = new();
 
     private const string _prodBaseUrl = "https://us1.make.com/api/v2";
@@ -49,12 +51,18 @@ public sealed class MakeOpenApiHttpClient : IMakeOpenApiHttpClient
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
 
-        var baseUri = new Uri(baseUrl, UriKind.Absolute);
-        string clientId = GetClientId(apiKey, baseUri);
-        _clientIds.TryAdd(clientId, 0);
+        ClientLookup? lookup = _lastLookup;
+        if (lookup is null || !string.Equals(lookup.BaseUrl, baseUrl, StringComparison.Ordinal) ||
+            !lookup.Key.TryGetTarget(out string? previous) || !ReferenceEquals(previous, apiKey))
+        {
+            var baseUri = new Uri(baseUrl, UriKind.Absolute);
+            string id = GetClientId(apiKey, baseUri);
+            _clientIds.TryAdd(id, 0);
+            _lastLookup = lookup = new ClientLookup(new WeakReference<string>(apiKey), baseUrl, baseUri, id);
+        }
 
-        return _httpClientCache.Get(clientId,
-            (apiKey, baseUri, authHeaderName: _authHeaderName, authHeaderValueTemplate: _authHeaderValueTemplate), static state =>
+        return _httpClientCache.Get(lookup.Id,
+            (apiKey, baseUri: lookup.BaseUri, authHeaderName: _authHeaderName, authHeaderValueTemplate: _authHeaderValueTemplate), static state =>
             {
                 string authHeaderValue = state.authHeaderValueTemplate.Replace("{token}", state.apiKey, StringComparison.Ordinal);
 
@@ -73,7 +81,7 @@ public sealed class MakeOpenApiHttpClient : IMakeOpenApiHttpClient
     {
         string value = string.Concat(apiKey, "\0", baseUri, "\0", _authHeaderName, "\0", _authHeaderValueTemplate);
 
-        return $"{nameof(MakeOpenApiHttpClient)}:{XxHash3Util.Hash(value)}";
+        return $"{nameof(MakeOpenApiHttpClient)}:{_instanceId}:{XxHash3Util.Hash(value)}";
     }
 
     public void Dispose()
